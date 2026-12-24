@@ -1,0 +1,26 @@
+[package]
+name = "cinebridge_rust"
+version = "1.0.0"
+edition = "2021"
+description = "Native networking, search aggregation, torrent metadata and debrid integrations for CineBridge Android"
+
+[lib]
+name = "cinebridge_rust"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2.12", features = ["gzip"] }
+regex = "1"
+quick-xml = "0.38"
+sha1 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+url = "2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "symbols"
