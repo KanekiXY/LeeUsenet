@@ -1,3 +1,4 @@
+mod batch;
 mod debrid;
 mod http;
 mod model;
@@ -76,6 +77,10 @@ fn dispatch(action: &str, request: &str) -> String {
         },
         "resolve" => match debrid::resolve(&req) {
             Ok((magnet, name)) => ok_with(json!({ "magnet": magnet, "name": name })),
+            Err(e) => err(&e),
+        },
+        "batch_zip" => match batch::handle_batch_zip(&req) {
+            Ok(outcome) => ok_with(serde_json::to_value(outcome).unwrap_or(Value::Null)),
             Err(e) => err(&e),
         },
         _ => err("Unknown native action."),

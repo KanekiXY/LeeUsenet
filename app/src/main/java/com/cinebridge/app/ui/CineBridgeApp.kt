@@ -131,6 +131,7 @@ fun CineBridgeApp(viewModel: CineBridgeViewModel) {
 
     Box(Modifier.fillMaxSize().background(Bg)) {
         BackgroundAtmosphere()
+        BatchZipSaveHost(viewModel)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = maxWidth >= 900.dp
             if (wide) {

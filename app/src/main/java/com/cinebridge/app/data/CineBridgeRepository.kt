@@ -184,6 +184,31 @@ class CineBridgeRepository(private val prefs: PrefsStore) {
             magnet to response.optString("name")
         }
 
+    suspend fun batchZip(
+        outPath: String,
+        filename: String,
+        items: List<BatchZipItem>,
+    ): BatchZipOutcome = withContext(Dispatchers.IO) {
+        val request = JSONObject()
+            .put("outPath", outPath)
+            .put("maxItems", BatchZip.DEFAULT_MAX_ITEMS)
+        if (filename.isNotBlank()) request.put("filename", filename.trim())
+        val array = JSONArray()
+        items.forEach { array.put(it.toJson()) }
+        request.put("items", array)
+        val response = call("batch_zip", request)
+        BatchZipOutcome(
+            path = response.optString("path"),
+            filename = response.optString("filename"),
+            sizeBytes = response.optLong("sizeBytes"),
+            entryCount = response.optInt("entryCount"),
+            entries = response.optJSONArray("entries").strings(),
+            failures = response.optJSONArray("failures").strings(),
+            warnings = response.optJSONArray("warnings").strings(),
+            itemCount = response.optInt("itemCount"),
+        )
+    }
+
     suspend fun health(): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val response = call("health", JSONObject())
@@ -228,6 +253,16 @@ class CineBridgeRepository(private val prefs: PrefsStore) {
 
     private fun JSONObject.dataObject(): JSONObject =
         optJSONObject("data") ?: throw ApiException("The native engine returned no data.")
+
+    private fun JSONArray?.strings(): List<String> {
+        val array = this ?: return emptyList()
+        return buildList {
+            for (index in 0 until array.length()) {
+                val value = array.optString(index)
+                if (value.isNotBlank()) add(value)
+            }
+        }
+    }
 
     private fun JSONArray?.objects(): List<JSONObject> {
         val array = this ?: return emptyList()

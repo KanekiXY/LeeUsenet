@@ -71,6 +71,8 @@ import com.cinebridge.app.ui.CategoryBadge
 import com.cinebridge.app.ui.CinePanel
 import com.cinebridge.app.ui.EmptyState
 import com.cinebridge.app.ui.PrimaryButton
+import com.cinebridge.app.ui.SearchBatchBar
+import com.cinebridge.app.ui.SearchResultSelect
 import com.cinebridge.app.ui.SecondaryButton
 import com.cinebridge.app.ui.SourceStatusChip
 import com.cinebridge.app.ui.theme.Accent
@@ -116,6 +118,7 @@ fun SearchScreen(
                 items(3) { SkeletonCard() }
             } else {
                 item { ResultsHeader(viewModel) }
+                item { SearchBatchBar(viewModel) }
                 items(visible.size, key = { index -> visible[index].id + index }) { index ->
                     ResultCard(viewModel, visible[index])
                 }
@@ -134,6 +137,7 @@ fun SearchScreen(
                     item { EmptyResults(viewModel, data) }
                 } else {
                     item { ResultFiltersBar(viewModel, data) }
+                    item { SearchBatchBar(viewModel) }
                     if (visible.isEmpty()) {
                         item { FilteredOutEmpty(onReset = { viewModel.resetResultFilters() }) }
                     } else {
@@ -649,13 +653,13 @@ private fun ResultCard(viewModel: CineBridgeViewModel, result: SearchResult) {
         val wide = maxWidth >= 620.dp
         if (wide) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                ResultBody(result, onOpenDetails = { viewModel.openDetails(result) }, modifier = Modifier.weight(1f))
+                ResultBody(viewModel, result, onOpenDetails = { viewModel.openDetails(result) }, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(16.dp))
                 ResultActions(viewModel, result)
             }
         } else {
             Column {
-                ResultBody(result, onOpenDetails = { viewModel.openDetails(result) })
+                ResultBody(viewModel, result, onOpenDetails = { viewModel.openDetails(result) })
                 Spacer(Modifier.height(13.dp))
                 ResultActions(viewModel, result)
             }
@@ -664,7 +668,12 @@ private fun ResultCard(viewModel: CineBridgeViewModel, result: SearchResult) {
 }
 
 @Composable
-private fun ResultBody(result: SearchResult, onOpenDetails: () -> Unit, modifier: Modifier = Modifier) {
+private fun ResultBody(
+    viewModel: CineBridgeViewModel,
+    result: SearchResult,
+    onOpenDetails: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Column(modifier) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             CategoryBadge(result.category)
@@ -716,17 +725,21 @@ private fun ResultBody(result: SearchResult, onOpenDetails: () -> Unit, modifier
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text(
-            result.title,
-            color = TextMain,
-            fontFamily = DmSans,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.clickable(onClick = onOpenDetails),
-        )
+        Row(verticalAlignment = Alignment.Top) {
+            SearchResultSelect(viewModel, result)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                result.title,
+                color = TextMain,
+                fontFamily = DmSans,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).clickable(onClick = onOpenDetails),
+            )
+        }
         Spacer(Modifier.height(9.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(14.dp),

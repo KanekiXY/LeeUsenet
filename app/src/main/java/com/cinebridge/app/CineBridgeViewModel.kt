@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -17,12 +18,15 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cinebridge.app.data.Account
 import com.cinebridge.app.data.ApiException
+import com.cinebridge.app.data.BatchZip
+import com.cinebridge.app.data.BatchZipItem
 import com.cinebridge.app.data.Category
 import com.cinebridge.app.data.CineBridgeRepository
 import com.cinebridge.app.data.DebridProviders
 import com.cinebridge.app.data.DefaultSourceUrls
 import com.cinebridge.app.data.Format
 import com.cinebridge.app.data.Notifications
+import com.cinebridge.app.data.PendingZipSave
 import com.cinebridge.app.data.PrefsStore
 import com.cinebridge.app.data.Screen
 import com.cinebridge.app.data.SearchData
@@ -37,6 +41,7 @@ import com.cinebridge.app.data.SourceStatus
 import com.cinebridge.app.data.Transfer
 import com.cinebridge.app.data.TransferLink
 import com.cinebridge.app.data.TransferSnapshot
+import com.cinebridge.app.data.TransferZipState
 import com.cinebridge.app.data.providerName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +51,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 
 data class ProviderValidationState(
@@ -161,6 +167,15 @@ class CineBridgeViewModel(application: Application) : AndroidViewModel(applicati
     var refreshAllBusy by mutableStateOf(false)
         private set
     val transferBusy = mutableStateMapOf<String, Boolean>()
+
+    var batchSelected by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var batchZipBusy by mutableStateOf(false)
+        private set
+    val transferZipState = mutableStateMapOf<String, TransferZipState>()
+    val transferZipSelection = mutableStateMapOf<String, Set<Int>>()
+    var pendingZipSave by mutableStateOf<PendingZipSave?>(null)
+        private set
 
     var detailsResult by mutableStateOf<SearchResult?>(null)
         private set
@@ -334,6 +349,7 @@ class CineBridgeViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         val selectedCategory = category
+        batchSelected = emptySet()
         val cacheKey = "${query.lowercase()}|${selectedCategory.id}"
         if (!forceRefresh) {
             val cached = searchCache[cacheKey]
@@ -757,6 +773,8 @@ class CineBridgeViewModel(application: Application) : AndroidViewModel(applicati
         repository.saveTransfers(transfers)
         syncBackgroundWork()
         transferBusy.remove(localId)
+        transferZipState.remove(localId)
+        transferZipSelection.remove(localId)
         toast("Transfer removed from local history.")
     }
 
@@ -764,6 +782,9 @@ class CineBridgeViewModel(application: Application) : AndroidViewModel(applicati
         val before = transfers.size
         transfers = transfers.filter { it.isActive }
         pollJobs.keys.retainAll(transfers.map { it.localId }.toSet())
+        val remainingIds = transfers.map { it.localId }.toSet()
+        transferZipState.keys.retainAll(remainingIds)
+        transferZipSelection.keys.retainAll(remainingIds)
         repository.saveTransfers(transfers)
         syncBackgroundWork()
         val removed = before - transfers.size
@@ -795,6 +816,250 @@ class CineBridgeViewModel(application: Application) : AndroidViewModel(applicati
         for (transfer in active) {
             refreshTransferNow(transfer.localId, silent = true)
             schedulePolling(transfer.localId)
+        }
+    }
+
+    // -------------------- Batch ZIP --------------------
+
+    fun batchMax(): Int = BatchZip.maxItems()
+
+    private fun currentResults(): List<SearchResult> = searchState.data?.results.orEmpty()
+
+    fun activeBatchSelection(): Set<String> {
+        val selected = batchSelected
+        if (selected.isEmpty()) return emptySet()
+        val ids = currentResults().mapTo(HashSet()) { it.id }
+        return selected.filterTo(LinkedHashSet()) { it in ids }
+    }
+
+    fun selectableBatchResults(): List<SearchResult> =
+        currentResults().filter { it.id.isNotBlank() && (it.torrentUrl.isNotBlank() || it.magnet.isNotBlank()) }
+
+    fun toggleBatchSelection(result: SearchResult) {
+        if (batchZipBusy) return
+        if (result.id.isBlank() || (result.torrentUrl.isBlank() && result.magnet.isBlank())) return
+        val selected = activeBatchSelection().toMutableSet()
+        if (result.id in selected) {
+            selected.remove(result.id)
+        } else {
+            if (selected.size >= batchMax()) {
+                toast("You can select up to ${batchMax()} items in one ZIP.")
+                return
+            }
+            selected.add(result.id)
+        }
+        batchSelected = selected
+    }
+
+    fun selectAllBatch() {
+        if (batchZipBusy) return
+        val selectable = selectableBatchResults()
+        if (selectable.isEmpty()) {
+            toast("No results can be downloaded (no torrent URL or magnet).")
+            return
+        }
+        val max = batchMax()
+        batchSelected = selectable.take(max).map { it.id }.toSet()
+        if (selectable.size > max) {
+            toast("Selected the first $max of ${selectable.size} results (batch limit $max).")
+        }
+    }
+
+    fun clearBatchSelection() {
+        if (batchZipBusy) return
+        batchSelected = emptySet()
+    }
+
+    fun downloadBatchZip() {
+        if (batchZipBusy) return
+        if (pendingZipSave != null) {
+            toast("Save or cancel the current ZIP first.")
+            return
+        }
+        val selected = activeBatchSelection()
+        val items = currentResults()
+            .filter { it.id in selected }
+            .map { BatchZipItem(id = it.id, title = it.title, torrentUrl = it.torrentUrl, magnet = it.magnet) }
+        if (items.isEmpty()) {
+            toast("Select at least one result first.")
+            return
+        }
+        if (items.size > batchMax()) {
+            toast("You can select up to ${batchMax()} items in one ZIP.")
+            return
+        }
+        batchZipBusy = true
+        viewModelScope.launch {
+            try {
+                val outPath = newZipCachePath()
+                val outcome = repository.batchZip(outPath, filename = "", items = items)
+                pendingZipSave = PendingZipSave(
+                    id = UUID.randomUUID().toString(),
+                    cachePath = outcome.path.ifBlank { outPath },
+                    filename = outcome.filename.ifBlank { "cinebridge-batch.zip" },
+                    successMessage = "ZIP downloaded (${items.size} ${if (items.size == 1) "item" else "items"}).",
+                )
+            } catch (error: Exception) {
+                toast(error.message ?: "Could not create ZIP.")
+            } finally {
+                batchZipBusy = false
+            }
+        }
+    }
+
+    private fun transferById(localId: String): Transfer? =
+        transfers.firstOrNull { it.localId == localId }
+
+    private fun transferZipLinks(transfer: Transfer): List<TransferLink> =
+        transfer.links.filter { BatchZip.isHttpUrl(it.url) }
+
+    fun selectedTransferZipIndices(localId: String, zipCount: Int): Set<Int> =
+        (transferZipSelection[localId] ?: emptySet()).filter { it in 0 until zipCount }.toSet()
+
+    fun toggleTransferZipIndex(localId: String, index: Int, zipCount: Int) {
+        if (transferZipState[localId]?.busy == true) return
+        if (index < 0 || index >= zipCount) return
+        val selected = selectedTransferZipIndices(localId, zipCount).toMutableSet()
+        if (index in selected) {
+            selected.remove(index)
+        } else {
+            if (selected.size >= batchMax()) {
+                toast("You can select up to ${batchMax()} episodes in one ZIP.")
+                return
+            }
+            selected.add(index)
+        }
+        transferZipSelection[localId] = selected
+    }
+
+    fun selectAllTransferZip(localId: String) {
+        val transfer = transferById(localId) ?: return
+        if (transferZipState[localId]?.busy == true) return
+        val count = transferZipLinks(transfer).size
+        if (count < 2) return
+        val max = batchMax()
+        transferZipSelection[localId] = (0 until minOf(count, max)).toSet()
+        if (count > max) {
+            toast("Selected the first $max of $count episodes (batch limit $max).")
+        }
+    }
+
+    fun clearTransferZipSelection(localId: String) {
+        if (transferZipState[localId]?.busy == true) return
+        transferZipSelection[localId] = emptySet()
+    }
+
+    fun downloadTransferZip(localId: String, indices: List<Int>? = null, requestedMode: String = "all") {
+        val transfer = transferById(localId) ?: return
+        if (transferZipState[localId]?.busy == true) return
+        if (pendingZipSave != null) {
+            toast("Save or cancel the current ZIP first.")
+            return
+        }
+        val links = transferZipLinks(transfer)
+        val mode = if (requestedMode == "selected") "selected" else "all"
+        val chosen = (indices ?: links.indices.toList())
+            .filter { it in links.indices }
+            .distinct()
+            .sorted()
+        if (chosen.isEmpty()) {
+            val message = "Select at least one episode first."
+            transferZipState[localId] = TransferZipState(error = message)
+            toast(message)
+            return
+        }
+        if (links.size < 2) {
+            val message = "This transfer does not have multiple download links."
+            transferZipState[localId] = TransferZipState(error = message)
+            toast(message)
+            return
+        }
+        if (chosen.size > batchMax()) {
+            val message = if (mode == "all") {
+                "This season has ${links.size} files, above the batch limit of ${batchMax()}."
+            } else {
+                "You selected ${chosen.size} episodes, above the batch limit of ${batchMax()}."
+            }
+            transferZipState[localId] = TransferZipState(error = message)
+            toast(message)
+            return
+        }
+        val items = chosen.mapIndexed { position, linkIndex ->
+            val link = links[linkIndex]
+            BatchZipItem(
+                id = "${transfer.localId.ifBlank { transfer.transferId.ifBlank { "transfer" } }}-${linkIndex + 1}",
+                kind = "file",
+                title = link.name.ifBlank { "${transfer.name.ifBlank { "Episode" }} ${position + 1}" },
+                filename = link.name,
+                url = link.url,
+            )
+        }
+        val requestedFilename = BatchZip.buildZipFilename(
+            transferName = transfer.name,
+            linkNames = links.map { it.name },
+            indices = chosen,
+            isAll = mode == "all",
+        )
+        transferZipState[localId] = TransferZipState(busy = true, mode = mode, count = items.size)
+        viewModelScope.launch {
+            try {
+                val outPath = newZipCachePath()
+                val outcome = repository.batchZip(outPath, filename = requestedFilename, items = items)
+                pendingZipSave = PendingZipSave(
+                    id = UUID.randomUUID().toString(),
+                    cachePath = outcome.path.ifBlank { outPath },
+                    filename = outcome.filename.ifBlank { requestedFilename },
+                    successMessage = "ZIP downloaded (${items.size} ${if (items.size == 1) "file" else "files"}).",
+                )
+                transferZipState[localId] = TransferZipState()
+            } catch (error: Exception) {
+                val message = error.message ?: "Could not create ZIP."
+                transferZipState[localId] = TransferZipState(error = message)
+                toast(message)
+            }
+        }
+    }
+
+    private fun newZipCachePath(): String {
+        val dir = File(appContext.cacheDir, "batch-zips").apply { mkdirs() }
+        return File(dir, "batch-${UUID.randomUUID()}.zip").absolutePath
+    }
+
+    fun markZipSaveLaunched(id: String) {
+        val current = pendingZipSave ?: return
+        if (current.id == id && !current.launched) pendingZipSave = current.copy(launched = true)
+    }
+
+    fun cancelZipSave() {
+        val current = pendingZipSave ?: return
+        pendingZipSave = null
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { runCatching { File(current.cachePath).delete() } }
+        }
+        toast("ZIP save cancelled.")
+    }
+
+    fun completeZipSave(uri: Uri) {
+        val current = pendingZipSave ?: return
+        pendingZipSave = null
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val source = File(current.cachePath)
+                    val output = appContext.contentResolver.openOutputStream(uri)
+                        ?: error("Could not open the selected file.")
+                    output.use { out ->
+                        source.inputStream().use { input -> input.copyTo(out) }
+                        out.flush()
+                    }
+                    source.delete()
+                    true to ""
+                } catch (error: Exception) {
+                    runCatching { File(current.cachePath).delete() }
+                    false to (error.message ?: "Could not save ZIP.")
+                }
+            }
+            if (result.first) toast(current.successMessage) else toast(result.second)
         }
     }
 

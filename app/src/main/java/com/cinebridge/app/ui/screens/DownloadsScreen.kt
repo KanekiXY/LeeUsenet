@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cinebridge.app.CineBridgeViewModel
+import com.cinebridge.app.data.BatchZip
 import com.cinebridge.app.data.Format
 import com.cinebridge.app.data.Transfer
 import com.cinebridge.app.data.TransferLink
@@ -54,6 +55,8 @@ import com.cinebridge.app.ui.GhostButton
 import com.cinebridge.app.ui.PrimaryButton
 import com.cinebridge.app.ui.SecondaryButton
 import com.cinebridge.app.ui.StatusBadge
+import com.cinebridge.app.ui.TransferLinkSelect
+import com.cinebridge.app.ui.TransferZipToolbar
 import com.cinebridge.app.ui.copyText
 import com.cinebridge.app.ui.openUrl
 import com.cinebridge.app.ui.shareText
@@ -198,6 +201,16 @@ private fun HeaderActions(viewModel: CineBridgeViewModel, wide: Boolean) {
 private fun TransferCard(viewModel: CineBridgeViewModel, transfer: Transfer) {
     val context = LocalContext.current
     val busy = viewModel.transferBusy[transfer.localId] == true
+    val zipLinks = transfer.links.filter { BatchZip.isHttpUrl(it.url) }
+    val canZip = zipLinks.size > 1
+    val zipIndexByLink = mutableMapOf<Int, Int>()
+    var nextZipIndex = 0
+    transfer.links.forEachIndexed { index, link ->
+        if (BatchZip.isHttpUrl(link.url)) {
+            zipIndexByLink[index] = nextZipIndex
+            nextZipIndex++
+        }
+    }
     val pct = transfer.progress.coerceIn(0.0, 100.0)
     val showProgress = transfer.status in setOf("processing", "queued") || (pct > 0 && pct < 100)
 
@@ -324,13 +337,24 @@ private fun TransferCard(viewModel: CineBridgeViewModel, transfer: Transfer) {
                 compact = true,
             )
         }
+        if (canZip) {
+            Spacer(Modifier.height(12.dp))
+            TransferZipToolbar(viewModel, transfer, zipLinks.size)
+        }
         if (transfer.links.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             Box(Modifier.fillMaxWidth().height(1.dp).background(LineSoft))
             Spacer(Modifier.height(10.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 transfer.links.forEachIndexed { index, link ->
-                    LinkRow(viewModel, transfer, link, index)
+                    LinkRow(
+                        viewModel = viewModel,
+                        transfer = transfer,
+                        link = link,
+                        index = index,
+                        zipIndex = if (canZip) zipIndexByLink[index] else null,
+                        zipCount = zipLinks.size,
+                    )
                 }
             }
         }
@@ -351,6 +375,8 @@ private fun LinkRow(
     transfer: Transfer,
     link: TransferLink,
     index: Int,
+    zipIndex: Int? = null,
+    zipCount: Int = 0,
 ) {
     val context = LocalContext.current
     BoxWithConstraints(
@@ -379,13 +405,23 @@ private fun LinkRow(
         }
         if (wide) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (zipIndex != null) {
+                    TransferLinkSelect(viewModel, transfer, zipIndex, zipCount)
+                    Spacer(Modifier.width(8.dp))
+                }
                 Box(Modifier.weight(1f)) { info() }
                 Spacer(Modifier.width(10.dp))
                 LinkActions(viewModel, link)
             }
         } else {
             Column {
-                info()
+                Row(verticalAlignment = Alignment.Top) {
+                    if (zipIndex != null) {
+                        TransferLinkSelect(viewModel, transfer, zipIndex, zipCount)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Box(Modifier.weight(1f)) { info() }
+                }
                 Spacer(Modifier.height(8.dp))
                 LinkActions(viewModel, link)
             }
